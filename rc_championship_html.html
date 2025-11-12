@@ -1,0 +1,876 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Championnat AMR33 Mini-Z</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+    <style>
+        body {
+            background: linear-gradient(135deg, #1e293b 0%, #1e3a8a 50%, #1e293b 100%);
+            min-height: 100vh;
+        }
+        .password-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.9);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 1000;
+        }
+    </style>
+</head>
+<body class="text-white p-4">
+    <div id="passwordModal" class="password-overlay hidden">
+        <div class="bg-slate-800 p-8 rounded-lg border border-blue-500 max-w-md w-full">
+            <h2 class="text-2xl font-bold mb-4 text-center">🔒 Accès Administrateur</h2>
+            <p class="text-slate-300 mb-4 text-center">Entrez le mot de passe pour modifier les données</p>
+            <input type="password" id="passwordInput" 
+                class="w-full px-4 py-2 bg-slate-700 rounded-lg border border-slate-600 focus:border-blue-500 outline-none mb-4"
+                placeholder="Mot de passe">
+            <div class="flex gap-2">
+                <button id="passwordSubmit" class="flex-1 bg-blue-600 px-4 py-2 rounded-lg hover:bg-blue-700 transition">
+                    Valider
+                </button>
+                <button id="passwordCancel" class="flex-1 bg-slate-600 px-4 py-2 rounded-lg hover:bg-slate-700 transition">
+                    Annuler
+                </button>
+            </div>
+            <div id="passwordError" class="text-red-400 text-sm mt-2 text-center hidden">
+                ❌ Mot de passe incorrect
+            </div>
+        </div>
+    </div>
+
+    <div id="app" class="max-w-7xl mx-auto"></div>
+
+    <script>
+        const POINTS_SCALE = [25, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+        const PARTICIPATION_BONUS = 3;
+        const ADMIN_PASSWORD = 'amr33'; // Changez ce mot de passe selon vos besoins
+
+        class RCChampionship {
+            constructor() {
+                this.pilots = [];
+                this.results = {};
+                this.roundNames = {};
+                this.withBonus = false;
+                this.currentRound = 1;
+                this.currentFinal = 1;
+                this.activeTab = 'input';
+                this.isAdmin = false;
+                this.pendingAction = null;
+                this.evolutionChart = null;
+                this.loadData();
+                this.render();
+                this.setupPasswordModal();
+            }
+
+            setupPasswordModal() {
+                document.getElementById('passwordSubmit').addEventListener('click', () => this.checkPassword());
+                document.getElementById('passwordCancel').addEventListener('click', () => this.hidePasswordModal());
+                document.getElementById('passwordInput').addEventListener('keypress', (e) => {
+                    if (e.key === 'Enter') this.checkPassword();
+                });
+            }
+
+            showPasswordModal(action) {
+                this.pendingAction = action;
+                document.getElementById('passwordModal').classList.remove('hidden');
+                document.getElementById('passwordInput').value = '';
+                document.getElementById('passwordError').classList.add('hidden');
+                document.getElementById('passwordInput').focus();
+            }
+
+            hidePasswordModal() {
+                document.getElementById('passwordModal').classList.add('hidden');
+                this.pendingAction = null;
+            }
+
+            checkPassword() {
+                const password = document.getElementById('passwordInput').value;
+                if (password === ADMIN_PASSWORD) {
+                    this.isAdmin = true;
+                    this.hidePasswordModal();
+                    if (this.pendingAction) {
+                        this.pendingAction();
+                        this.pendingAction = null;
+                    }
+                    // Session admin expire après 30 minutes
+                    setTimeout(() => {
+                        this.isAdmin = false;
+                        alert('⏰ Session administrateur expirée');
+                    }, 30 * 60 * 1000);
+                } else {
+                    document.getElementById('passwordError').classList.remove('hidden');
+                }
+            }
+
+            requireAdmin(action) {
+                if (this.isAdmin) {
+                    action();
+                } else {
+                    this.showPasswordModal(action);
+                }
+            }
+
+            loadData() {
+                const savedPilots = localStorage.getItem('rc-pilots');
+                const savedResults = localStorage.getItem('rc-results');
+                const savedRoundNames = localStorage.getItem('rc-round-names');
+                if (savedPilots) this.pilots = JSON.parse(savedPilots);
+                if (savedResults) this.results = JSON.parse(savedResults);
+                if (savedRoundNames) this.roundNames = JSON.parse(savedRoundNames);
+            }
+
+            saveData() {
+                localStorage.setItem('rc-pilots', JSON.stringify(this.pilots));
+                localStorage.setItem('rc-results', JSON.stringify(this.results));
+                localStorage.setItem('rc-round-names', JSON.stringify(this.roundNames));
+                alert('✅ Données sauvegardées !');
+            }
+
+            setRoundName(roundId, name) {
+                this.roundNames[roundId] = name;
+                this.saveData();
+                this.renderContent();
+            }
+
+            getRoundName(roundId) {
+                return this.roundNames[roundId] || `Manche ${roundId}`;
+            }
+
+            addPilot(name) {
+                if (name.trim()) {
+                    this.pilots.push({ id: Date.now(), name: name.trim() });
+                    this.saveData();
+                    this.render();
+                }
+            }
+
+            removePilot(id) {
+                if (confirm('Supprimer ce pilote et tous ses résultats ?')) {
+                    this.pilots = this.pilots.filter(p => p.id !== id);
+                    Object.keys(this.results).forEach(key => {
+                        if (this.results[key][id]) delete this.results[key][id];
+                    });
+                    this.saveData();
+                    this.render();
+                }
+            }
+
+            updateResult(roundId, finalId, pilotId, field, value) {
+                const key = `${roundId}-${finalId}`;
+                if (!this.results[key]) this.results[key] = {};
+                if (!this.results[key][pilotId]) this.results[key][pilotId] = {};
+                this.results[key][pilotId][field] = value;
+                this.saveData();
+            }
+
+            parseTime(timeStr) {
+                if (!timeStr) return 999999;
+                const parts = timeStr.split(':');
+                if (parts.length !== 2) return 999999;
+                const [min, sec] = parts;
+                return parseInt(min) * 60 + parseFloat(sec);
+            }
+
+            calculateFinalRanking(roundId, finalId) {
+                const key = `${roundId}-${finalId}`;
+                const finalResults = this.results[key] || {};
+                
+                const ranked = this.pilots.map(pilot => {
+                    const result = finalResults[pilot.id] || {};
+                    return {
+                        pilotId: pilot.id,
+                        pilotName: pilot.name,
+                        laps: parseInt(result.laps) || 0,
+                        time: this.parseTime(result.time),
+                        timeStr: result.time || '',
+                        position: parseInt(result.position) || 999
+                    };
+                }).filter(r => r.laps > 0 || r.timeStr);
+
+                ranked.sort((a, b) => {
+                    if (b.laps !== a.laps) return b.laps - a.laps;
+                    return a.time - b.time;
+                });
+
+                return ranked.map((r, idx) => ({
+                    ...r,
+                    rank: idx + 1,
+                    points: (POINTS_SCALE[idx] || 0) + (this.withBonus ? PARTICIPATION_BONUS : 0)
+                }));
+            }
+
+            calculateRoundScore(roundId) {
+                const pilotScores = {};
+
+                this.pilots.forEach(pilot => {
+                    const finalsData = [];
+                    for (let f = 1; f <= 3; f++) {
+                        const ranking = this.calculateFinalRanking(roundId, f);
+                        const pilotRank = ranking.find(r => r.pilotId === pilot.id);
+                        if (pilotRank) {
+                            finalsData.push({
+                                final: f,
+                                points: pilotRank.points,
+                                laps: pilotRank.laps,
+                                time: pilotRank.time
+                            });
+                        }
+                    }
+
+                    finalsData.sort((a, b) => b.points - a.points);
+                    const best2 = finalsData.slice(0, 2);
+
+                    pilotScores[pilot.id] = {
+                        pilotName: pilot.name,
+                        finals: finalsData,
+                        best2Finals: best2.map(f => f.final),
+                        totalPoints: best2.reduce((sum, f) => sum + f.points, 0),
+                        totalLaps: best2.reduce((sum, f) => sum + f.laps, 0),
+                        totalTime: best2.reduce((sum, f) => sum + f.time, 0)
+                    };
+                });
+
+                return pilotScores;
+            }
+
+            calculateChampionshipAfterRound(maxRound) {
+                const pilotTotals = {};
+
+                this.pilots.forEach(pilot => {
+                    const roundScores = [];
+                    for (let r = 1; r <= maxRound; r++) {
+                        const roundData = this.calculateRoundScore(r);
+                        if (roundData[pilot.id] && roundData[pilot.id].totalPoints > 0) {
+                            roundScores.push({
+                                round: r,
+                                points: roundData[pilot.id].totalPoints,
+                                laps: roundData[pilot.id].totalLaps,
+                                time: roundData[pilot.id].totalTime
+                            });
+                        }
+                    }
+
+                    roundScores.sort((a, b) => b.points - a.points);
+                    const best10 = roundScores.slice(0, Math.min(10, roundScores.length));
+
+                    pilotTotals[pilot.id] = {
+                        pilotName: pilot.name,
+                        allRounds: roundScores,
+                        best10Rounds: best10.map(r => r.round),
+                        totalPoints: best10.reduce((sum, r) => sum + r.points, 0),
+                        totalLaps: best10.reduce((sum, r) => sum + r.laps, 0),
+                        totalTime: best10.reduce((sum, r) => sum + r.time, 0)
+                    };
+                });
+
+                const ranked = Object.values(pilotTotals);
+                ranked.sort((a, b) => {
+                    if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
+                    if (b.totalLaps !== a.totalLaps) return b.totalLaps - a.totalLaps;
+                    return a.totalTime - b.totalTime;
+                });
+
+                return ranked;
+            }
+
+            calculateChampionship() {
+                return this.calculateChampionshipAfterRound(12);
+            }
+
+            formatTime(seconds) {
+                if (seconds >= 999999) return '-';
+                const min = Math.floor(seconds / 60);
+                const sec = (seconds % 60).toFixed(2);
+                return `${min}:${sec.padStart(5, '0')}`;
+            }
+
+            exportData() {
+                const data = { 
+                    pilots: this.pilots, 
+                    results: this.results,
+                    roundNames: this.roundNames
+                };
+                const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `championnat-amr33-${new Date().toISOString().split('T')[0]}.json`;
+                a.click();
+            }
+
+            importData(file) {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    try {
+                        const data = JSON.parse(e.target.result);
+                        this.pilots = data.pilots || [];
+                        this.results = data.results || {};
+                        this.roundNames = data.roundNames || {};
+                        this.saveData();
+                        alert('✅ Données importées !');
+                        this.render();
+                    } catch (err) {
+                        alert('❌ Erreur lors de l\'import');
+                    }
+                };
+                reader.readAsText(file);
+            }
+
+            render() {
+                const app = document.getElementById('app');
+                app.innerHTML = `
+                    <div class="bg-slate-800/50 backdrop-blur rounded-lg p-6 mb-6 border border-blue-500/30">
+                        <div class="flex items-center justify-between flex-wrap gap-4">
+                            <div class="flex items-center gap-3">
+                                <span class="text-4xl">🏆</span>
+                                <div>
+                                    <h1 class="text-3xl font-bold">Championnat AMR33 Mini-Z</h1>
+                                    ${this.isAdmin ? '<span class="text-xs text-green-400">🔓 Mode Administrateur</span>' : '<span class="text-xs text-slate-400">👁️ Mode Lecture Seule</span>'}
+                                </div>
+                            </div>
+                            <div class="flex gap-2 flex-wrap">
+                                <label class="flex items-center gap-2 bg-blue-600 px-4 py-2 rounded-lg cursor-pointer hover:bg-blue-700 transition">
+                                    <input type="checkbox" id="bonusCheck" ${this.withBonus ? 'checked' : ''} class="w-4 h-4">
+                                    <span class="text-sm">Bonus +3</span>
+                                </label>
+                                <button id="saveBtn" class="bg-green-600 px-4 py-2 rounded-lg hover:bg-green-700 transition">
+                                    💾 Sauvegarder
+                                </button>
+                                <button id="exportBtn" class="bg-purple-600 px-4 py-2 rounded-lg hover:bg-purple-700 transition">
+                                    📥 Exporter
+                                </button>
+                                <label class="bg-orange-600 px-4 py-2 rounded-lg cursor-pointer hover:bg-orange-700 transition">
+                                    📤 Importer
+                                    <input type="file" id="importFile" accept=".json" class="hidden">
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex gap-2 mb-6 overflow-x-auto pb-2">
+                        <button data-tab="input" class="tab-btn px-4 py-2 rounded-lg font-semibold whitespace-nowrap transition">📝 Saisie</button>
+                        <button data-tab="pilots" class="tab-btn px-4 py-2 rounded-lg font-semibold whitespace-nowrap transition">👥 Pilotes</button>
+                        <button data-tab="final" class="tab-btn px-4 py-2 rounded-lg font-semibold whitespace-nowrap transition">🏁 Finales</button>
+                        <button data-tab="round" class="tab-btn px-4 py-2 rounded-lg font-semibold whitespace-nowrap transition">📊 Manches</button>
+                        <button data-tab="evolution" class="tab-btn px-4 py-2 rounded-lg font-semibold whitespace-nowrap transition">📈 Évolution</button>
+                        <button data-tab="championship" class="tab-btn px-4 py-2 rounded-lg font-semibold whitespace-nowrap transition">🏆 Championnat</button>
+                    </div>
+
+                    <div id="content"></div>
+                `;
+
+                this.attachEvents();
+                this.renderContent();
+            }
+
+            attachEvents() {
+                document.getElementById('bonusCheck').addEventListener('change', (e) => {
+                    this.withBonus = e.target.checked;
+                    this.renderContent();
+                });
+
+                document.getElementById('saveBtn').addEventListener('click', () => {
+                    this.requireAdmin(() => this.saveData());
+                });
+
+                document.getElementById('exportBtn').addEventListener('click', () => this.exportData());
+                
+                document.getElementById('importFile').addEventListener('change', (e) => {
+                    if (e.target.files[0]) {
+                        this.requireAdmin(() => this.importData(e.target.files[0]));
+                    }
+                });
+
+                document.querySelectorAll('.tab-btn').forEach(btn => {
+                    btn.addEventListener('click', (e) => {
+                        this.activeTab = e.target.dataset.tab;
+                        this.renderContent();
+                    });
+                });
+            }
+
+            renderContent() {
+                document.querySelectorAll('.tab-btn').forEach(btn => {
+                    if (btn.dataset.tab === this.activeTab) {
+                        btn.className = 'tab-btn px-4 py-2 rounded-lg font-semibold whitespace-nowrap transition bg-blue-600 text-white';
+                    } else {
+                        btn.className = 'tab-btn px-4 py-2 rounded-lg font-semibold whitespace-nowrap transition bg-slate-700 text-slate-300 hover:bg-slate-600';
+                    }
+                });
+
+                const content = document.getElementById('content');
+                
+                if (this.activeTab === 'pilots') {
+                    content.innerHTML = this.renderPilotsTab();
+                    this.attachPilotsEvents();
+                } else if (this.activeTab === 'input') {
+                    content.innerHTML = this.renderInputTab();
+                    this.attachInputEvents();
+                } else if (this.activeTab === 'final') {
+                    content.innerHTML = this.renderFinalsTab();
+                } else if (this.activeTab === 'round') {
+                    content.innerHTML = this.renderRoundsTab();
+                    this.attachRoundNameEvents();
+                } else if (this.activeTab === 'evolution') {
+                    content.innerHTML = this.renderEvolutionTab();
+                    setTimeout(() => this.renderEvolutionChart(), 100);
+                } else if (this.activeTab === 'championship') {
+                    content.innerHTML = this.renderChampionshipTab();
+                }
+            }
+
+            renderPilotsTab() {
+                return `
+                    <div class="bg-slate-800/50 backdrop-blur rounded-lg p-6 border border-blue-500/30">
+                        <h2 class="text-2xl font-bold mb-4 flex items-center gap-2">
+                            👥 Gestion des pilotes
+                        </h2>
+                        <div class="flex gap-2 mb-6">
+                            <input type="text" id="newPilotName" placeholder="Nom du pilote" 
+                                class="flex-1 px-4 py-2 bg-slate-700 rounded-lg border border-slate-600 focus:border-blue-500 outline-none"
+                                ${!this.isAdmin ? 'disabled' : ''}>
+                            <button id="addPilotBtn" class="bg-green-600 px-4 py-2 rounded-lg hover:bg-green-700 transition ${!this.isAdmin ? 'opacity-50 cursor-not-allowed' : ''}">
+                                ➕ Ajouter
+                            </button>
+                        </div>
+                        <div class="space-y-2">
+                            ${this.pilots.map(pilot => `
+                                <div class="flex items-center justify-between bg-slate-700/50 p-3 rounded-lg">
+                                    <span class="font-semibold">${pilot.name}</span>
+                                    <button class="remove-pilot text-red-400 hover:text-red-300 ${!this.isAdmin ? 'opacity-50 cursor-not-allowed' : ''}" data-id="${pilot.id}">
+                                        🗑️
+                                    </button>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                `;
+            }
+
+            attachPilotsEvents() {
+                const input = document.getElementById('newPilotName');
+                const addBtn = document.getElementById('addPilotBtn');
+                
+                addBtn.addEventListener('click', () => {
+                    this.requireAdmin(() => {
+                        this.addPilot(input.value);
+                        input.value = '';
+                    });
+                });
+                
+                input.addEventListener('keypress', (e) => {
+                    if (e.key === 'Enter') {
+                        this.requireAdmin(() => {
+                            this.addPilot(input.value);
+                            input.value = '';
+                        });
+                    }
+                });
+                
+                document.querySelectorAll('.remove-pilot').forEach(btn => {
+                    btn.addEventListener('click', (e) => {
+                        this.requireAdmin(() => {
+                            this.removePilot(parseInt(e.target.dataset.id));
+                        });
+                    });
+                });
+            }
+
+            renderInputTab() {
+                const key = `${this.currentRound}-${this.currentFinal}`;
+                const finalResults = this.results[key] || {};
+
+                return `
+                    <div class="bg-slate-800/50 backdrop-blur rounded-lg p-6 border border-blue-500/30">
+                        <h2 class="text-2xl font-bold mb-4">Saisie des résultats</h2>
+                        <div class="flex gap-4 mb-6 flex-wrap">
+                            <div>
+                                <label class="block text-sm font-semibold mb-2">Manche</label>
+                                <select id="roundSelect" class="px-4 py-2 bg-slate-700 rounded-lg border border-slate-600 outline-none">
+                                    ${[...Array(12)].map((_, i) => `
+                                        <option value="${i + 1}" ${this.currentRound === i + 1 ? 'selected' : ''}>
+                                            ${this.getRoundName(i + 1)}
+                                        </option>
+                                    `).join('')}
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-sm font-semibold mb-2">Finale</label>
+                                <select id="finalSelect" class="px-4 py-2 bg-slate-700 rounded-lg border border-slate-600 outline-none">
+                                    ${[1, 2, 3].map(f => `
+                                        <option value="${f}" ${this.currentFinal === f ? 'selected' : ''}>
+                                            Finale ${f}
+                                        </option>
+                                    `).join('')}
+                                </select>
+                            </div>
+                        </div>
+                        <div class="overflow-x-auto">
+                            <table class="w-full">
+                                <thead>
+                                    <tr class="border-b border-slate-600">
+                                        <th class="text-left p-3">Pilote</th>
+                                        <th class="text-center p-3">Position</th>
+                                        <th class="text-center p-3">Tours</th>
+                                        <th class="text-center p-3">Temps (mm:ss.00)</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${this.pilots.map(pilot => {
+                                        const result = finalResults[pilot.id] || {};
+                                        return `
+                                            <tr class="border-b border-slate-700/50">
+                                                <td class="p-3 font-semibold">${pilot.name}</td>
+                                                <td class="p-3">
+                                                    <input type="number" 
+                                                        class="result-input w-20 px-2 py-1 bg-slate-700 rounded border border-slate-600 text-center"
+                                                        data-pilot="${pilot.id}" data-field="position"
+                                                        value="${result.position || ''}" placeholder="-"
+                                                        ${!this.isAdmin ? 'disabled' : ''}>
+                                                </td>
+                                                <td class="p-3">
+                                                    <input type="number"
+                                                        class="result-input w-20 px-2 py-1 bg-slate-700 rounded border border-slate-600 text-center"
+                                                        data-pilot="${pilot.id}" data-field="laps"
+                                                        value="${result.laps || ''}" placeholder="-"
+                                                        ${!this.isAdmin ? 'disabled' : ''}>
+                                                </td>
+                                                <td class="p-3">
+                                                    <input type="text"
+                                                        class="result-input w-32 px-2 py-1 bg-slate-700 rounded border border-slate-600 text-center"
+                                                        data-pilot="${pilot.id}" data-field="time"
+                                                        value="${result.time || ''}" placeholder="0:00.00"
+                                                        ${!this.isAdmin ? 'disabled' : ''}>
+                                                </td>
+                                            </tr>
+                                        `;
+                                    }).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                `;
+            }
+
+            attachInputEvents() {
+                document.getElementById('roundSelect').addEventListener('change', (e) => {
+                    this.currentRound = parseInt(e.target.value);
+                    this.renderContent();
+                });
+
+                document.getElementById('finalSelect').addEventListener('change', (e) => {
+                    this.currentFinal = parseInt(e.target.value);
+                    this.renderContent();
+                });
+
+                if (this.isAdmin) {
+                    document.querySelectorAll('.result-input').forEach(input => {
+                        input.addEventListener('change', (e) => {
+                            const pilotId = parseInt(e.target.dataset.pilot);
+                            const field = e.target.dataset.field;
+                            this.updateResult(this.currentRound, this.currentFinal, pilotId, field, e.target.value);
+                        });
+                    });
+                }
+            }
+
+            renderFinalsTab() {
+                let html = '<div class="space-y-6">';
+                for (let r = 1; r <= 12; r++) {
+                    html += `
+                        <div class="bg-slate-800/50 backdrop-blur rounded-lg p-6 border border-blue-500/30">
+                            <h3 class="text-xl font-bold mb-4">${this.getRoundName(r)}</h3>
+                            <div class="grid md:grid-cols-3 gap-4">
+                    `;
+                    for (let f = 1; f <= 3; f++) {
+                        const ranking = this.calculateFinalRanking(r, f);
+                        html += `
+                            <div class="bg-slate-700/50 rounded-lg p-4">
+                                <h4 class="font-bold mb-3 text-blue-400">Finale ${f}</h4>
+                                <div class="space-y-2">
+                                    ${ranking.map(p => `
+                                        <div class="flex justify-between items-center text-sm">
+                                            <span class="font-semibold">${p.rank}. ${p.pilotName}</span>
+                                            <div class="text-right">
+                                                <div class="text-yellow-400 font-bold">${p.points} pts</div>
+                                                <div class="text-xs text-slate-400">${p.laps} tours • ${p.timeStr}</div>
+                                            </div>
+                                        </div>
+                                    `).join('')}
+                                </div>
+                            </div>
+                        `;
+                    }
+                    html += `</div></div>`;
+                }
+                html += '</div>';
+                return html;
+            }
+
+            renderRoundsTab() {
+                let html = '<div class="space-y-6">';
+                for (let r = 1; r <= 12; r++) {
+                    const roundData = this.calculateRoundScore(r);
+                    const ranked = Object.values(roundData);
+                    ranked.sort((a, b) => {
+                        if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
+                        if (b.totalLaps !== a.totalLaps) return b.totalLaps - a.totalLaps;
+                        return a.totalTime - b.totalTime;
+                    });
+
+                    html += `
+                        <div class="bg-slate-800/50 backdrop-blur rounded-lg p-6 border border-blue-500/30">
+                            <div class="flex items-center justify-between mb-4">
+                                <h3 class="text-xl font-bold">📅 ${this.getRoundName(r)}</h3>
+                                <button class="edit-round-name bg-blue-600 px-3 py-1 rounded text-sm hover:bg-blue-700 transition ${!this.isAdmin ? 'opacity-50 cursor-not-allowed' : ''}" data-round="${r}">
+                                    ✏️ Renommer
+                                </button>
+                            </div>
+                            <div class="overflow-x-auto">
+                                <table class="w-full">
+                                    <thead>
+                                        <tr class="border-b border-slate-600">
+                                            <th class="text-left p-3">Pos</th>
+                                            <th class="text-left p-3">Pilote</th>
+                                            <th class="text-center p-3">2 meilleures finales</th>
+                                            <th class="text-center p-3">Points</th>
+                                            <th class="text-center p-3">Tours</th>
+                                            <th class="text-center p-3">Temps</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        ${ranked.map((pilot, idx) => `
+                                            <tr class="border-b border-slate-700/50">
+                                                <td class="p-3 font-bold">${idx + 1}</td>
+                                                <td class="p-3 font-semibold">${pilot.pilotName}</td>
+                                                <td class="p-3 text-center">${pilot.best2Finals.join(', ')}</td>
+                                                <td class="p-3 text-center text-yellow-400 font-bold">${pilot.totalPoints}</td>
+                                                <td class="p-3 text-center">${pilot.totalLaps}</td>
+                                                <td class="p-3 text-center">${this.formatTime(pilot.totalTime)}</td>
+                                            </tr>
+                                        `).join('')}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    `;
+                }
+                html += '</div>';
+                return html;
+            }
+
+            attachRoundNameEvents() {
+                document.querySelectorAll('.edit-round-name').forEach(btn => {
+                    btn.addEventListener('click', (e) => {
+                        const roundId = parseInt(e.target.dataset.round);
+                        this.requireAdmin(() => {
+                            const currentName = this.roundNames[roundId] || '';
+                            const newName = prompt(`Nom de la manche ${roundId}:`, currentName);
+                            if (newName !== null && newName.trim() !== '') {
+                                this.setRoundName(roundId, newName.trim());
+                            }
+                        });
+                    });
+                });
+            }
+
+            renderEvolutionTab() {
+                return `
+                    <div class="bg-slate-800/50 backdrop-blur rounded-lg p-6 border border-blue-500/30">
+                        <h2 class="text-2xl font-bold mb-6 flex items-center gap-2">
+                            📈 Évolution du Classement
+                        </h2>
+                        <div class="bg-white rounded-lg p-4">
+                            <canvas id="evolutionChart" style="max-height: 600px;"></canvas>
+                        </div>
+                        <div class="mt-4 text-sm text-slate-300">
+                            💡 Ce graphique montre l'évolution du classement général après chaque manche (10 meilleures manches prises en compte)
+                        </div>
+                    </div>
+                `;
+            }
+
+            renderEvolutionChart() {
+                const canvas = document.getElementById('evolutionChart');
+                if (!canvas) return;
+
+                const ctx = canvas.getContext('2d');
+                
+                // Destroy previous chart if exists
+                if (this.evolutionChart) {
+                    this.evolutionChart.destroy();
+                }
+
+                // Prepare data
+                const rounds = [];
+                for (let r = 1; r <= 12; r++) {
+                    rounds.push(this.getRoundName(r));
+                }
+
+                const datasets = this.pilots.map((pilot, idx) => {
+                    const colors = [
+                        '#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6',
+                        '#ec4899', '#06b6d4', '#84cc16', '#f97316', '#6366f1'
+                    ];
+                    const color = colors[idx % colors.length];
+
+                    const data = [];
+                    for (let r = 1; r <= 12; r++) {
+                        const ranking = this.calculateChampionshipAfterRound(r);
+                        const pilotRank = ranking.findIndex(p => p.pilotName === pilot.name);
+                        data.push(pilotRank >= 0 ? pilotRank + 1 : null);
+                    }
+
+                    return {
+                        label: pilot.name,
+                        data: data,
+                        borderColor: color,
+                        backgroundColor: color,
+                        tension: 0.4,
+                        pointRadius: 4,
+                        pointHoverRadius: 6
+                    };
+                });
+
+                this.evolutionChart = new Chart(ctx, {
+                    type: 'line',
+                    data: {
+                        labels: rounds,
+                        datasets: datasets
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: true,
+                        plugins: {
+                            legend: {
+                                position: 'top',
+                                labels: {
+                                    color: '#1e293b',
+                                    font: {
+                                        size: 12,
+                                        weight: 'bold'
+                                    }
+                                }
+                            },
+                            title: {
+                                display: true,
+                                text: 'Position au classement général après chaque manche',
+                                color: '#1e293b',
+                                font: {
+                                    size: 16,
+                                    weight: 'bold'
+                                }
+                            },
+                            tooltip: {
+                                callbacks: {
+                                    label: function(context) {
+                                        return context.dataset.label + ': ' + context.parsed.y + 'e position';
+                                    }
+                                }
+                            }
+                        },
+                        scales: {
+                            y: {
+                                reverse: true,
+                                beginAtZero: false,
+                                min: 1,
+                                ticks: {
+                                    stepSize: 1,
+                                    color: '#1e293b'
+                                },
+                                grid: {
+                                    color: '#e2e8f0'
+                                },
+                                title: {
+                                    display: true,
+                                    text: 'Position',
+                                    color: '#1e293b',
+                                    font: {
+                                        weight: 'bold'
+                                    }
+                                }
+                            },
+                            x: {
+                                ticks: {
+                                    color: '#1e293b',
+                                    maxRotation: 45,
+                                    minRotation: 45
+                                },
+                                grid: {
+                                    color: '#e2e8f0'
+                                },
+                                title: {
+                                    display: true,
+                                    text: 'Manches',
+                                    color: '#1e293b',
+                                    font: {
+                                        weight: 'bold'
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+
+            renderChampionshipTab() {
+                const championship = this.calculateChampionship();
+                const medals = ['🥇', '🥈', '🥉'];
+
+                return `
+                    <div class="bg-slate-800/50 backdrop-blur rounded-lg p-6 border border-blue-500/30">
+                        <h2 class="text-2xl font-bold mb-6 flex items-center gap-2">
+                            🏆 Classement Général du Championnat
+                        </h2>
+                        <div class="overflow-x-auto">
+                            <table class="w-full">
+                                <thead>
+                                    <tr class="border-b border-slate-600">
+                                        <th class="text-left p-3">Position</th>
+                                        <th class="text-left p-3">Pilote</th>
+                                        <th class="text-center p-3">10 meilleures manches</th>
+                                        <th class="text-center p-3">Points Totaux</th>
+                                        <th class="text-center p-3">Tours Totaux</th>
+                                        <th class="text-center p-3">Temps Total</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${championship.map((pilot, idx) => `
+                                        <tr class="border-b border-slate-700/50 ${idx < 3 ? 'bg-yellow-500/10' : ''}">
+                                            <td class="p-3">
+                                                <div class="flex items-center gap-2">
+                                                    <span class="font-bold text-2xl">${idx + 1}</span>
+                                                    ${idx < 3 ? `<span class="text-2xl">${medals[idx]}</span>` : ''}
+                                                </div>
+                                            </td>
+                                            <td class="p-3 font-bold text-lg">${pilot.pilotName}</td>
+                                            <td class="p-3 text-center text-sm">${pilot.best10Rounds.join(', ')}</td>
+                                            <td class="p-3 text-center text-yellow-400 font-bold text-xl">${pilot.totalPoints}</td>
+                                            <td class="p-3 text-center font-semibold">${pilot.totalLaps}</td>
+                                            <td class="p-3 text-center">${this.formatTime(pilot.totalTime)}</td>
+                                        </tr>
+                                    `).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                `;
+            }
+        }
+
+        // Initialiser l'application au chargement de la page
+        window.addEventListener('DOMContentLoaded', () => {
+            new RCChampionship();
+        });
+    </script>
+</body>
+</html>
